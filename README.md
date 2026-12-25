@@ -42,6 +42,31 @@ echo "<your_token_here>" | ./scitokens-verify
 Replace the given token above with the fresh one you just generated; using the above token should give an expired
 token error. The token must be provided via standard input (stdin).
 
+System JWKS Cache
+-----------------
+
+The library can read issuers' public keys from a system-wide cache, as defined by the
+[WLCG standard system JWKS cache](https://zenodo.org/records/18392301). This allows tokens to be verified while an
+issuer is unreachable, or on hosts without internet access. The library only reads this cache; it is populated by an
+administrator or a separate tool.
+
+These locations are searched in order, and the first unexpired entry for the issuer is used:
+
+1. The directory named by the `JWKS_CACHE_DIR` environment variable
+2. The file named by the `JWKS_CACHE_FILE` environment variable
+3. The directory `/etc/jwks`
+4. The file `/etc/jwks/cache.json`
+5. The directory `/var/cache/jwks`
+6. The file `/var/cache/jwks/cache.json`
+
+In a directory, the file name is the hexadecimal SHA256 hash of the issuer URL. Files that cannot be parsed are
+skipped.
+
+If there is no usable entry, the library uses its own keycache and then downloads the keys from the issuer. It does the
+same when an entry does not have the key ID that a token was signed with, for example after the issuer rotated its
+keys. Entries in `/etc/jwks` are the exception: that location is for administrator overrides, so a key missing from
+one of those entries is rejected.
+
 Monitoring
 ----------
 
