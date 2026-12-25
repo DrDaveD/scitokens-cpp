@@ -5,10 +5,12 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <pwd.h>
@@ -169,11 +171,16 @@ CacheLookupResult parse_cache_object_for_issuer(const picojson::value &val,
 
     // next_update is an implementation-specific extension, not part of the
     // system cache format. Honor an entry until its required expiration time.
-    keys = jwks_it->second;
-    next_update = static_cast<int64_t>(std::ceil(expiration_time));
     if (static_cast<double>(now) > expiration_time) {
         return CacheLookupResult::Expired;
     }
+    keys = jwks_it->second;
+    // Clamp far-future values; converting an out-of-range double is undefined.
+    const double max_time =
+        static_cast<double>(std::numeric_limits<int64_t>::max());
+    next_update = expiration_time >= max_time
+                      ? std::numeric_limits<int64_t>::max()
+                      : static_cast<int64_t>(std::ceil(expiration_time));
     return CacheLookupResult::Found;
 }
 
@@ -199,8 +206,13 @@ CacheLookupResult parse_cache_file_for_issuer(const std::string &path,
     bool expired_seen = false;
     for (const auto &obj_str : objects) {
         picojson::value val;
-        std::string err = picojson::parse(val, obj_str);
-        if (!err.empty()) {
+        try {
+            if (!picojson::parse(val, obj_str).empty()) {
+                return CacheLookupResult::ParseError;
+            }
+        } catch (const std::exception &) {
+            // picojson throws, rather than returning an error, for numbers
+            // that do not fit in a double.
             return CacheLookupResult::ParseError;
         }
 
@@ -238,7 +250,28 @@ CacheLookupResult parse_cache_dir_for_issuer(const std::string &dir,
     return parse_cache_file_for_issuer(path, issuer, now, keys, next_update);
 }
 
-bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
+// Check whether a JWKS can be used to look up a key ID.  An empty key ID means
+// the caller did not ask for a specific key, so any key will do.
+bool jwks_has_key_id(const picojson::value &jwks, const std::string &kid) {
+    const auto &keys = jwks.get("keys");
+    if (!keys.is<picojson::array>()) {
+        return false;
+    }
+    const auto &keys_array = keys.get<picojson::array>();
+    if (kid.empty()) {
+        return !keys_array.empty();
+    }
+    for (const auto &key : keys_array) {
+        if (key.is<picojson::object>() && key.get("kid").is<std::string>() &&
+            key.get("kid").get<std::string>() == kid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool get_public_keys_from_system_cache(const std::string &issuer,
+                                       const std::string &kid, int64_t now,
                                        picojson::value &keys,
                                        int64_t &next_update,
                                        bool &expired_hit) {
@@ -248,6 +281,9 @@ bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
     struct Location {
         enum class Type { Dir, File } type;
         std::string path;
+        // Set for locations the standard reserves for system administrator
+        // overrides; other locations are copies of what the issuer publishes.
+        bool admin_override;
     };
 
     std::vector<Location> search_order;
@@ -255,17 +291,18 @@ bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
     const char *env_file = getenv("JWKS_CACHE_FILE");
 
     if (env_dir && strlen(env_dir) > 0) {
-        search_order.push_back({Location::Type::Dir, env_dir});
+        search_order.push_back({Location::Type::Dir, env_dir, false});
     }
     if (env_file && strlen(env_file) > 0) {
-        search_order.push_back({Location::Type::File, env_file});
+        search_order.push_back({Location::Type::File, env_file, false});
     }
 
-    search_order.push_back({Location::Type::Dir, "/etc/jwks"});
-    search_order.push_back({Location::Type::File, "/etc/jwks/cache.json"});
-    search_order.push_back({Location::Type::Dir, "/var/cache/jwks"});
+    search_order.push_back({Location::Type::Dir, "/etc/jwks", true});
     search_order.push_back(
-        {Location::Type::File, "/var/cache/jwks/cache.json"});
+        {Location::Type::File, "/etc/jwks/cache.json", true});
+    search_order.push_back({Location::Type::Dir, "/var/cache/jwks", false});
+    search_order.push_back(
+        {Location::Type::File, "/var/cache/jwks/cache.json", false});
 
     for (const auto &loc : search_order) {
         struct stat st;
@@ -274,29 +311,42 @@ bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
         }
 
         CacheLookupResult res = CacheLookupResult::NotFound;
+        picojson::value found_keys;
+        int64_t found_next_update = 0;
         if (loc.type == Location::Type::Dir) {
             if (!S_ISDIR(st.st_mode)) {
                 continue;
             }
-            res = parse_cache_dir_for_issuer(loc.path, issuer, now, keys,
-                                             next_update);
+            res = parse_cache_dir_for_issuer(loc.path, issuer, now, found_keys,
+                                             found_next_update);
         } else {
             if (!S_ISREG(st.st_mode)) {
                 continue;
             }
-            res = parse_cache_file_for_issuer(loc.path, issuer, now, keys,
-                                              next_update);
+            res = parse_cache_file_for_issuer(loc.path, issuer, now, found_keys,
+                                              found_next_update);
         }
 
         if (res == CacheLookupResult::Found) {
-            auto &stats = scitokens::internal::MonitoringStats::instance()
-                              .get_issuer_stats(issuer);
-            stats.inc_system_cache_hit();
+            // The issuer may have published a new key since this copy was
+            // made.  The standard says to stop searching the system caches
+            // here, but the keycache and the issuer can still be consulted.
+            // Entries from an administrator are final, so that a key left out
+            // of an override stays rejected.
+            if (!loc.admin_override && !jwks_has_key_id(found_keys, kid)) {
+                return false;
+            }
+            keys = std::move(found_keys);
+            next_update = found_next_update;
             return true;
         }
         if (res == CacheLookupResult::ParseError) {
-            throw scitokens::JsonException("Failed to parse JWKS cache at " +
-                                           loc.path);
+            // Only a valid entry ends the search, so one corrupt file must not
+            // prevent the remaining locations, the keycache or the issuer's
+            // web endpoint from being used.  Count it so it can be noticed.
+            scitokens::internal::MonitoringStats::instance()
+                .get_issuer_stats(issuer)
+                .inc_system_cache_parse_error();
         }
         if (res == CacheLookupResult::Expired) {
             expired_hit = true;
@@ -552,25 +602,20 @@ int remove_issuer_entry(sqlite3 *db, const std::string &issuer,
 
 } // namespace
 
-bool scitokens::Validator::get_public_keys_from_db(const std::string issuer,
-                                                   int64_t now,
-                                                   picojson::value &keys,
-                                                   int64_t &next_update) {
+bool scitokens::Validator::get_public_keys_from_db(
+    const std::string issuer, int64_t now, picojson::value &keys,
+    int64_t &next_update, const std::string &kid, bool *system_cache_expired) {
     bool expired_hit = false;
-    try {
-        if (get_public_keys_from_system_cache(issuer, now, keys, next_update,
-                                              expired_hit)) {
-            return true;
-        }
-    } catch (const JsonException &) {
-        throw;
+    if (get_public_keys_from_system_cache(issuer, kid, now, keys, next_update,
+                                          expired_hit)) {
+        scitokens::internal::MonitoringStats::instance()
+            .get_issuer_stats(issuer)
+            .inc_system_cache_hit();
+        return true;
     }
 
-    if (expired_hit) {
-        auto &stats =
-            scitokens::internal::MonitoringStats::instance().get_issuer_stats(
-                issuer);
-        stats.inc_system_cache_expired();
+    if (system_cache_expired) {
+        *system_cache_expired = expired_hit;
     }
 
     auto location = resolve_cache_location();
@@ -869,16 +914,22 @@ std::string scitokens::Validator::load_jwks(const std::string &issuer) {
     auto now = std::time(NULL);
     picojson::value jwks;
     int64_t next_update;
+    bool system_cache_expired = false;
 
     try {
         // Try to get from cache
-        if (get_public_keys_from_db(issuer, now, jwks, next_update)) {
+        if (get_public_keys_from_db(issuer, now, jwks, next_update, "",
+                                    &system_cache_expired)) {
             // Check if refresh is needed (expired based on next_update)
             if (now <= next_update) {
                 // Still valid, return cached version
                 return jwks.serialize();
             }
             // Past next_update, need to refresh
+        } else if (system_cache_expired) {
+            internal::MonitoringStats::instance()
+                .get_issuer_stats(issuer)
+                .inc_system_cache_expired();
         }
     } catch (const NegativeCacheHitException &) {
         // Negative cache hit - return empty keys
@@ -898,6 +949,18 @@ std::string scitokens::Validator::get_jwks_metadata(const std::string &issuer) {
     auto now = std::time(NULL);
     int64_t next_update = -1;
     int64_t expires = -1;
+
+    // The system cache takes precedence over the database, so describe its
+    // entry if there is one.  It is used until it expires.
+    picojson::value keys;
+    bool expired_hit = false;
+    if (get_public_keys_from_system_cache(issuer, "", now, keys, expires,
+                                          expired_hit)) {
+        picojson::object metadata_obj;
+        metadata_obj["expires"] = picojson::value(expires);
+        metadata_obj["next_update"] = picojson::value(expires);
+        return picojson::value(metadata_obj).serialize();
+    }
 
     // Get the metadata from database without expiry check
     auto location = resolve_cache_location();
