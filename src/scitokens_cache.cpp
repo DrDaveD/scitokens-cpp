@@ -565,13 +565,9 @@ bool scitokens::Validator::get_public_keys_from_db(const std::string issuer,
                                                    picojson::value &keys,
                                                    int64_t &next_update) {
     bool expired_hit = false;
-    try {
-        if (get_public_keys_from_system_cache(issuer, now, keys, next_update,
-                                              expired_hit)) {
-            return true;
-        }
-    } catch (const JsonException &) {
-        throw;
+    if (get_public_keys_from_system_cache(issuer, now, keys, next_update,
+                                          expired_hit)) {
+        return true;
     }
 
     if (expired_hit) {
