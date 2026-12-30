@@ -1418,7 +1418,8 @@ class Validator {
     get_public_keys_from_web_continue(std::unique_ptr<AsyncStatus> status);
     static bool get_public_keys_from_db(const std::string issuer, int64_t now,
                                         picojson::value &keys,
-                                        int64_t &next_update);
+                                        int64_t &next_update,
+                                        bool *expired_system_cache = nullptr);
     static bool store_public_keys(const std::string &issuer,
                                   const picojson::value &keys,
                                   int64_t next_update, int64_t expires);

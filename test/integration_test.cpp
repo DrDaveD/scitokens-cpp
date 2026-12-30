@@ -1409,8 +1409,8 @@ TEST_F(IntegrationTest, SystemCacheDirExpiredFallsBackToWeb) {
 
     EXPECT_EQ(issuer_stats.system_cache_hits, 0u)
         << "Expired system cache entry should not count as hit";
-    EXPECT_GT(issuer_stats.system_cache_expired, 0u)
-        << "Expired system cache entry should be recorded";
+    EXPECT_EQ(issuer_stats.system_cache_expired, 1u)
+        << "Expired system cache entry should be recorded once for web fallback";
     EXPECT_GT(issuer_stats.successful_key_lookups, 0u)
         << "Key lookup should have succeeded via web fallback";
 

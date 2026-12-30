@@ -48,7 +48,8 @@ Monitoring
 The library can emit per-issuer monitoring statistics in JSON via `scitoken_get_monitoring_json()` (C API). Common
 fields include `successful_validations`, `unsuccessful_validations`, `successful_key_lookups`, and the filesystem
 cache counters `system_cache_hits` and `system_cache_expired` that report JWKS lookups satisfied by system cache files
-and expired cache entries that required a web fallback. Monitoring file output can be enabled with the
+and lookups that required a web fallback because a system cache entry was expired. An expired entry is counted once
+per fallback, even if the lookup checks the cache multiple times. Monitoring file output can be enabled with the
 `monitoring.file` and `monitoring.file_interval_s` configuration options.
 
 Generating Keys for Testing
@@ -140,4 +141,3 @@ This package is built on the
 In order to support that run `debian/obsupdate.sh` whenever the version
 or release number is changed in `rpm/scitokens-cpp.spec`, and commit the
 generated `debian/scitokens-cpp.dsc` before tagging the release.
-

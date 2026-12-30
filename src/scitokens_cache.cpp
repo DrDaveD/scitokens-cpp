@@ -563,18 +563,19 @@ int remove_issuer_entry(sqlite3 *db, const std::string &issuer,
 bool scitokens::Validator::get_public_keys_from_db(const std::string issuer,
                                                    int64_t now,
                                                    picojson::value &keys,
-                                                   int64_t &next_update) {
+                                                   int64_t &next_update,
+                                                   bool *expired_system_cache) {
     bool expired_hit = false;
     if (get_public_keys_from_system_cache(issuer, now, keys, next_update,
                                           expired_hit)) {
+        if (expired_system_cache) {
+            *expired_system_cache = false;
+        }
         return true;
     }
 
-    if (expired_hit) {
-        auto &stats =
-            scitokens::internal::MonitoringStats::instance().get_issuer_stats(
-                issuer);
-        stats.inc_system_cache_expired();
+    if (expired_system_cache) {
+        *expired_system_cache = expired_hit;
     }
 
     auto location = resolve_cache_location();
@@ -873,10 +874,12 @@ std::string scitokens::Validator::load_jwks(const std::string &issuer) {
     auto now = std::time(NULL);
     picojson::value jwks;
     int64_t next_update;
+    bool expired_system_cache = false;
 
     try {
         // Try to get from cache
-        if (get_public_keys_from_db(issuer, now, jwks, next_update)) {
+        if (get_public_keys_from_db(issuer, now, jwks, next_update,
+                                    &expired_system_cache)) {
             // Check if refresh is needed (expired based on next_update)
             if (now <= next_update) {
                 // Still valid, return cached version
@@ -890,6 +893,11 @@ std::string scitokens::Validator::load_jwks(const std::string &issuer) {
     }
 
     // Either not in cache or past next_update - refresh
+    if (expired_system_cache) {
+        scitokens::internal::MonitoringStats::instance()
+            .get_issuer_stats(issuer)
+            .inc_system_cache_expired();
+    }
     if (!refresh_jwks(issuer)) {
         throw CurlException("Failed to load JWKS for issuer: " + issuer);
     }
