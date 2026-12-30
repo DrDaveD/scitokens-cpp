@@ -1601,6 +1601,36 @@ TEST_F(KeycacheTest, CacheFileMergesObjects) {
     EXPECT_EQ(get_first_kid(jwks_str), "two");
 }
 
+TEST_F(KeycacheTest, CacheFileParseExceptionReturnsError) {
+    SecureTempDir cache_dir("jwks_cache_parse_exception_");
+    ASSERT_TRUE(cache_dir.valid());
+    std::string cache_file = cache_dir.path() + "/cache.json";
+
+    std::string issuer = "https://parse-exception.example";
+    auto now = static_cast<int64_t>(time(nullptr));
+    std::string jwks_payload =
+        "{\"keys\":[{\"kid\":\"valid\",\"kty\":\"RSA\"}]}";
+    auto valid_obj = make_cache_object(issuer, jwks_payload, now + 3600);
+    const std::string unrelated_obj =
+        "{\"https://unrelated.example\":{\"expiration\":1e999,"
+        "\"jwks\":{\"keys\":[]}}}";
+    write_file(cache_file, valid_obj + "\n" + unrelated_obj);
+
+    EnvGuard env_file("JWKS_CACHE_FILE", cache_file);
+    EnvGuard env_dir("JWKS_CACHE_DIR", "");
+    ConfigStringGuard cache_home_guard("keycache.cache_home",
+                                       cache_dir.path() + "/sqlite_home");
+
+    char *err_msg = nullptr;
+    char *jwks = nullptr;
+    auto rv = keycache_load_jwks(issuer.c_str(), &jwks, &err_msg);
+    EXPECT_NE(rv, 0);
+    EXPECT_EQ(jwks, nullptr);
+    ASSERT_NE(err_msg, nullptr);
+    EXPECT_STRNE(err_msg, "");
+    free(err_msg);
+}
+
 TEST_F(KeycacheTest, CacheFileStopsAtNonWhitespaceOutsideObject) {
     SecureTempDir cache_dir("jwks_cache_stop_");
     ASSERT_TRUE(cache_dir.valid());

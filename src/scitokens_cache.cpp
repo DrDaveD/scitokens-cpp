@@ -199,7 +199,12 @@ CacheLookupResult parse_cache_file_for_issuer(const std::string &path,
     bool expired_seen = false;
     for (const auto &obj_str : objects) {
         picojson::value val;
-        std::string err = picojson::parse(val, obj_str);
+        std::string err;
+        try {
+            err = picojson::parse(val, obj_str);
+        } catch (...) {
+            return CacheLookupResult::ParseError;
+        }
         if (!err.empty()) {
             return CacheLookupResult::ParseError;
         }
