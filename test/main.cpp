@@ -1704,8 +1704,7 @@ TEST_F(KeycacheTest, SystemCacheBeatsDatabase) {
     rv = keycache_get_jwks_metadata(issuer.c_str(), &metadata, &err_msg);
     ASSERT_EQ(rv, 0) << err_msg;
     ASSERT_NE(metadata, nullptr);
-    EXPECT_EQ(get_next_update_from_metadata(std::string(metadata)),
-              now + 3600);
+    EXPECT_EQ(get_next_update_from_metadata(std::string(metadata)), now + 3600);
     free(metadata);
     if (err_msg) {
         free(err_msg);

@@ -1185,8 +1185,7 @@ Validator::get_public_key_pem(const std::string &issuer, const std::string &kid,
     bool expired_system_cache = false;
 
     if (get_public_keys_from_db(issuer, now, result->m_keys,
-                                result->m_next_update,
-                                &expired_system_cache)) {
+                                result->m_next_update, &expired_system_cache)) {
         std::unique_lock<std::mutex> lock(key_refresh_mutex, std::defer_lock);
         // If refresh is due *and* the key refresh mutex is free, try to update
         if (now > result->m_next_update && lock.try_lock()) {
@@ -1235,8 +1234,7 @@ Validator::get_public_key_pem(const std::string &issuer, const std::string &kid,
         // them while we were waiting for the lock)
         bool expired_on_retry = false;
         if (get_public_keys_from_db(issuer, now, result->m_keys,
-                                    result->m_next_update,
-                                    &expired_on_retry)) {
+                                    result->m_next_update, &expired_on_retry)) {
             // Keys are now available, use them
             result->m_continue_fetch = false;
             result->m_do_store = false;
