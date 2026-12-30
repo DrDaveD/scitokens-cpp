@@ -59,13 +59,15 @@ These locations are searched in order, and the first unexpired entry for the iss
 5. The directory `/var/cache/jwks`
 6. The file `/var/cache/jwks/cache.json`
 
-In a directory, the file name is the hexadecimal SHA256 hash of the issuer URL. Files that cannot be parsed are
-skipped.
+In a directory, the file name is the hexadecimal SHA256 hash of the issuer URL.
 
-If there is no usable entry, the library uses its own keycache and then downloads the keys from the issuer. It does the
-same when an entry does not have the key ID that a token was signed with, for example after the issuer rotated its
-keys. Entries in `/etc/jwks` are the exception: that location is for administrator overrides, so a key missing from
-one of those entries is rejected.
+If a file reached during the search cannot be parsed, the lookup fails with an error naming the cache location. It does
+not fall back to another source, so that a corrupt cache does not go unnoticed.
+
+If there is no unexpired entry for the issuer, the library uses its own keycache and then downloads the keys from the
+issuer. An unexpired entry is used until it expires, and a token signed with a key that is not in that entry is
+rejected. Issuers that rotate their keys should publish a new key early enough to reach these caches before signing
+tokens with it.
 
 Monitoring
 ----------
