@@ -246,7 +246,8 @@ CacheLookupResult parse_cache_dir_for_issuer(const std::string &dir,
 bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
                                        picojson::value &keys,
                                        int64_t &next_update,
-                                       bool &expired_hit) {
+                                       bool &expired_hit,
+                                       bool count_hit = true) {
 
     expired_hit = false;
 
@@ -294,9 +295,11 @@ bool get_public_keys_from_system_cache(const std::string &issuer, int64_t now,
         }
 
         if (res == CacheLookupResult::Found) {
-            auto &stats = scitokens::internal::MonitoringStats::instance()
-                              .get_issuer_stats(issuer);
-            stats.inc_system_cache_hit();
+            if (count_hit) {
+                auto &stats = scitokens::internal::MonitoringStats::instance()
+                                  .get_issuer_stats(issuer);
+                stats.inc_system_cache_hit();
+            }
             return true;
         }
         if (res == CacheLookupResult::ParseError) {
@@ -903,6 +906,19 @@ std::string scitokens::Validator::get_jwks_metadata(const std::string &issuer) {
     auto now = std::time(NULL);
     int64_t next_update = -1;
     int64_t expires = -1;
+
+    // Report metadata for the system-cache entry when it is the entry that
+    // currently takes precedence over SQLite during key lookup.
+    picojson::value system_keys;
+    bool expired_hit = false;
+    if (get_public_keys_from_system_cache(issuer, now, system_keys,
+                                          next_update, expired_hit, false)) {
+        expires = next_update;
+        picojson::object metadata_obj;
+        metadata_obj["expires"] = picojson::value(expires);
+        metadata_obj["next_update"] = picojson::value(next_update);
+        return picojson::value(metadata_obj).serialize();
+    }
 
     // Get the metadata from database without expiry check
     auto location = resolve_cache_location();

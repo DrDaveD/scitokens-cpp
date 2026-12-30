@@ -423,6 +423,12 @@ int scitoken_status_get_max_fd(const SciTokenStatus *status, int *max_fd,
  * API for explicity managing the key cache.
  *
  * This manipulates the keycache for the current eUID.
+ * During token validation, a matching unexpired system JWKS cache entry takes
+ * precedence over the per-user SQLite keycache. The mutating APIs manage the
+ * SQLite keycache only, so setting or deleting an entry here does not override
+ * a matching system cache entry while it remains valid. Refreshing updates the
+ * SQLite cache, but validation continues to use the system entry until it
+ * expires.
  */
 
 /**
@@ -489,6 +495,8 @@ int keycache_load_jwks(const char *issuer, char **jwks, char **err_msg);
  * - `metadata` is an output variable set to a JSON string containing:
  *   - "expires": expiration time (Unix epoch seconds)
  *   - "next_update": next update time (Unix epoch seconds)
+ * - If a matching unexpired system cache entry takes precedence during
+ *   validation, its expiration is reported for both fields.
  * - If the issuer does not exist in the cache, returns an error.
  */
 int keycache_get_jwks_metadata(const char *issuer, char **metadata,
